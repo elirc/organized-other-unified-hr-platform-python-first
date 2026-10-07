@@ -1,5 +1,7 @@
 # Build Journal
 
+> **Reading note (2026-10 docs pass).** The decision log and the "PR-like slices" below are the author's account of how the project was built. The repository is a single-commit snapshot, so the slice order cannot be seen in history. What can be checked is that each slice's files exist and do what the slice says; [Slice check against this snapshot](#slice-check-against-this-snapshot) at the end does that, slice by slice, with line numbers and an exercise for each.
+
 ## Product Summary
 
 This repo rebuilds the unified HR platform as a Python-first modular monolith so the backend can be compared against a TypeScript-first version over time. The app combines tenant-scoped HRIS data, performance-review workflows, and integration operations in one codebase with explicit boundaries around auth, RBAC, tenant scoping, services, repositories, and jobs. The frontend stays intentionally thin so the strongest learning artifacts are the backend files and the route-level tests.
@@ -199,3 +201,51 @@ Reviewer focus areas:
 - whether seed data actually exercises the intended roles and tenant boundaries
 - whether tests prove the highest-risk failures
 - whether docs point to real code instead of generic patterns
+
+## Slice check against this snapshot
+
+Every file named in the six slices exists. Below, for each slice: what the code delivers, what the "junior reviewer might miss" warning looks like in the code today, and one exercise. Paths are under `backend/`; nothing here was run.
+
+### Slice 1: App shell and shared primitives — delivered
+
+- One envelope for success (`app/core/responses.py:13-16`) and for the two handled error types (`app/main.py:22-28`).
+- Enums cover every status column; services compare against enum members, not string literals (for example `integration_service.py:72`). The only string literal status in the repo is in a test (`tests/test_api.py:105`, `job.status = "SUCCEEDED"`), which works because the enums are `StrEnum`.
+- Missed by the slice: no handler for database errors, so the "consistent API envelope" stops at `AppError` and validation errors.
+- **Exercise.** *Goal:* find every place a response is built without `success_response` or `error_response`. *Check:* there are none in `app/api/routes/`; the unhandled-exception path in FastAPI is the only exception.
+
+### Slice 2: Tenancy, auth, permissions, schema — delivered, with a drift risk
+
+- `ActorContext` and the three guards are in place (`app/core/auth.py:20-64`, `app/core/permissions.py:15-34`).
+- The warning ("platform users in tenant context... write paths inheriting that access") has come true in one place: `_require_integration_write` lets `PLATFORM_ADMIN` queue, retry and process jobs in any tenant without a membership (`app/services/integration_service.py:96-99`).
+- **Exercise.** *Goal:* list every write path and the platform role(s) it admits. *Check:* employee writes admit none; integration writes admit `PLATFORM_ADMIN`; self review admits none (it needs an employee link).
+
+### Slice 3: Employee CRUD with tenant-safe references — delivered, minus delete
+
+- Create, read, list and patch exist; there is no delete or terminate endpoint (`app/api/routes/employees.py`).
+- Same-tenant manager and org-unit checks: `app/services/employee_service.py:83-101`.
+- Audit on create (`:49-55`) and update (`:73-79`).
+- The warning ("a foreign key does not prove the referenced row belongs to the active tenant") is handled for manager and org unit on the API paths. Not handled: manager cycles longer than one step, and managers reading everyone's compensation.
+- **Exercise.** *Goal:* as Harper, `PATCH` Eli (`…0403`) with Beta's org unit `…0303`. *Check:* 400 `"Org unit must belong to the active tenant"`, even though the ID exists.
+
+### Slice 4: Review workflow path — delivered for self review only
+
+- `submit_self_review` checks cycle state, assignment type, ownership, status and duplicates in that order (`app/services/review_service.py:41-59`).
+- Manager reviews, peer reviews, goals, feedback requests and calibration exist as models (`app/models/review.py`) but have no service code.
+- The warning ("self review means both the cycle state and the actor-to-employee link must be valid") matches the code: `require_employee_link` at `:42`, the cycle check at `:46-47`, the subject check at `:54-55`.
+- **Exercise.** *Goal:* as Maya, submit the manager assignment `…0503`. *Check:* 400 `"Only self-review assignments can be submitted here"` — the endpoint deliberately refuses manager reviews, so building them is a new slice.
+
+### Slice 5: Integration ops and worker seam — delivered, simulated
+
+- Queue, list, retry and process exist (`app/api/routes/integration_ops.py`). "Processing" succeeds unless the payload has `force_fail` (`app/jobs/integration_processor.py:32`); there is no upstream call.
+- Retry rules: `app/services/integration_service.py:72-73`.
+- The warning ("worker-style logic belongs in the processor") is respected: the processor has no FastAPI imports and could be called from a CLI.
+- Missed by the slice: no claim/lock step and no attempt limit (see [request-lifecycle.md](../architecture/request-lifecycle.md), Trace 3).
+- **Exercise.** *Goal:* write a 10-line script that builds a session from `SessionLocal`, constructs `IntegrationProcessor` and an `ActorContext` for Isa, and calls `process_available_jobs`. *Check:* the queued job becomes `SUCCEEDED` without the HTTP server running — proof that the seam is real.
+
+### Slice 6: Demo data, tests, migrations, docs — delivered, with two caveats
+
+- Seed, stable IDs, seven route tests, one migration and these docs all exist.
+- Caveat 1: `scripts/seed_demo.py` drops and recreates tables from the models (`app/seed.py:69-74`), so after seeding, the schema in use comes from `create_all`, not from Alembic.
+- Caveat 2: the tests run on SQLite with foreign keys off; see [testing-rationale.md](testing-rationale.md).
+- The reviewer focus "whether tests prove the highest-risk failures": they cover tenant isolation and three rejection paths, but no successful workflow and nothing about platform roles.
+- **Exercise.** *Goal:* list the eleven files under `docs/` and, for each, one code path it names. *Check:* every path you list exists in `backend/` or `frontend/` — the docs point at real code, as the slice intended.

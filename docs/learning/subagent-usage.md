@@ -1,5 +1,7 @@
 # Subagent Usage
 
+> **Reading note (2026-10 docs pass).** This page is the author's record of how the frontend was built. The prompts, the hand-off and the `npm install` / `npm run build` results it describes cannot be re-checked from this single-commit snapshot. What *can* be checked is the code it produced; notes on that are in [What the code shows](#what-the-code-shows) at the end.
+
 One subagent was used to speed up the thin frontend build while the main agent stayed on the critical path for backend verification, migrations, and documentation.
 
 ## Why a subagent was used
@@ -67,4 +69,19 @@ After the subagent returned, the main agent:
 - ran `npm install`
 - ran `npm run build`
 
-Result: the frontend integrated cleanly without backend or docs changes.
+Result (author's record): the frontend integrated cleanly without backend or docs changes.
+
+## What the code shows
+
+Checked against this snapshot by reading the files; nothing was run.
+
+- **The file list above matches the repository.** Every file it names exists under `frontend/`, and there are no other source files in `frontend/src/`.
+- **The intended shape held.** `frontend/src/lib/api.ts:35-52` is the only `fetch` call; it adds `x-demo-user-id` and `x-demo-tenant-id` when a session is selected (`:41-46`) and unwraps the `{"data": ...}` envelope or throws an `ApiError` with the backend's message (`:23-33`). Each hook (`hooks/use-employees.ts`, `use-review-cycles.ts`, `use-integrations.ts`) keys its queries by user and tenant, so switching the demo session refetches instead of showing the previous actor's data.
+- **A successful build is not a successful integration.** All API calls happen in the browser (the hooks and `app-shell.tsx` are `"use client"` components) and go straight to `http://localhost:8000` (`api.ts:13-15`). The backend installs no CORS middleware (`backend/app/main.py`) and `frontend/next.config.mjs` defines no rewrite or proxy, so a page on `localhost:3000` calling the API is a cross-origin request the browser should refuse. `npm run build` compiles the code; it never sends a request, so it could not have caught this. The review list above ("reviewed `frontend/src/lib/api.ts`", "ran `npm run build`") includes no step that loads the page against the running API.
+- **The session selector depends on a route that needs no headers.** `GET /api/demo/session-options` (`backend/app/api/routes/demo.py:26-66`) is the only unauthenticated route, which is why the selector can load before a session exists.
+
+## Exercise
+
+**Goal:** run the backend and frontend as the main README describes and open `http://localhost:3000` with the browser's network tab open.
+
+**Check:** you can say, from the network tab, whether the request to `/api/demo/session-options` succeeded. If the console shows a CORS error, add `CORSMiddleware` to `create_app` allowing `http://localhost:3000` and the two `x-demo-*` headers (or add a rewrite in `next.config.mjs` and call a relative URL), and confirm that the session selector then lists six sessions.
